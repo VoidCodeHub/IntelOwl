@@ -104,18 +104,18 @@ class JobConsumer(JsonWebsocketConsumer):
         job_id = self.scope["url_route"]["kwargs"]["job_id"]
         logger.info(f"user: {user} requested the analysis for the job {job_id}")
         try:
-            job = Job.objects.get(id=job_id)
+            job = Job.objects.visible_for_user(user).get(id=job_id)
         except Job.DoesNotExist:
-            logger.error(f"user: {user} request the non-existing job: {job_id}")
+            logger.error(f"user: {user} requested non-existing or unauthorized job: {job_id}")
             self.close(code=4040)
         else:
             self.accept()
-            subscribed_group = self.JobChannelGroups(job).get_group_for_user(user)
+            self.subscribed_group = self.JobChannelGroups(job).get_group_for_user(user)
             async_to_sync(self.channel_layer.group_add)(
-                subscribed_group,
+                self.subscribed_group,
                 self.channel_name,
             )
-            logger.debug(f"user: {user} added to the group: {subscribed_group}")
+            logger.debug(f"user: {user} added to the group: {self.subscribed_group}")
             JobConsumer.serialize_and_send_job(job)
 
     def disconnect(self, close_code) -> None:
@@ -130,17 +130,8 @@ class JobConsumer(JsonWebsocketConsumer):
             close_code: The WebSocket close code.
         """
         user: User = self.scope["user"]
-        job_id = self.scope["url_route"]["kwargs"]["job_id"]
-        try:
-            job = Job.objects.get(id=job_id)
-        except Job.DoesNotExist:
-            logger.warning(
-                f"close ws by the user: {user} for a non-existing job "
-                "This happens in case user tried to open a conn to a non existing job"
-            )
-            subscribed_group = ""
-        else:
-            subscribed_group = self.JobChannelGroups(job).get_group_for_user(user)
+        subscribed_group = getattr(self, "subscribed_group", "")
+        if subscribed_group:
             async_to_sync(self.channel_layer.group_discard)(
                 subscribed_group,
                 self.channel_name,

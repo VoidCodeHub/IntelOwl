@@ -11,7 +11,7 @@ from django.test import TransactionTestCase
 from api_app.analyzables_manager.models import Analyzable
 from api_app.analyzers_manager.constants import TypeChoices
 from api_app.analyzers_manager.models import AnalyzerConfig
-from api_app.choices import Classification, ParamTypes
+from api_app.choices import TLP, Classification, ParamTypes
 from api_app.models import Job, Parameter, PluginConfig, PythonModule
 from intel_owl.asgi import application
 from intel_owl.tasks import job_set_final_status, run_plugin
@@ -86,6 +86,40 @@ class JobConsumerTestCase(WebsocketTestCase):
         ):
             self.assertFalse(connected)
             self.assertEqual(subprotocol, 4040)
+
+    async def test_job_tlp_red_denied_for_other_user(self, *args, **kwargs):
+        other_user = await sync_to_async(User.objects.create)(username="other_ws_user")
+        red_job = await sync_to_async(Job.objects.create)(
+            id=1031,
+            user=self.user,
+            status=Job.STATUSES.REPORTED_WITHOUT_FAILS.value,
+            analyzable=self.an,
+            tlp=TLP.RED,
+        )
+        try:
+            async with self.connect_communicator(red_job.id, other_user) as (
+                _,
+                connected,
+                subprotocol,
+            ):
+                self.assertFalse(connected)
+                self.assertEqual(subprotocol, 4040)
+        finally:
+            await sync_to_async(other_user.delete)()
+
+    async def test_job_tlp_clear_allowed_for_other_user(self, *args, **kwargs):
+        other_user = await sync_to_async(User.objects.create)(username="other_ws_user_clear")
+        try:
+            async with self.connect_communicator(1027, other_user) as (
+                communicator,
+                connected,
+                _,
+            ):
+                self.assertTrue(connected)
+                job_report = await communicator.receive_json_from()
+                self.assertEqual(job_report["id"], 1027)
+        finally:
+            await sync_to_async(other_user.delete)()
 
     async def test_job_terminated(self, *args, **kwargs):
         self.assertEqual(await sync_to_async(Job.objects.filter(id=1027).count)(), 1)
